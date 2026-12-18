@@ -7,10 +7,12 @@ PKGCONFIG += \
 
 SOURCES += \
     src/connectionmanager.cpp \
+    src/spptransport.cpp \
     src/main.cpp \
 
 HEADERS += \
-    src/connectionmanager.h
+    src/connectionmanager.h \
+    src/spptransport.h
 
 DISTFILES += \
     qml/Lab_2.qml \
@@ -29,6 +31,6 @@ TRANSLATIONS += \
     translations/ru.template.Lab_2.ts \
     translations/ru.template.Lab_2-ru.ts \
 
-QT += qml quick network
+QT += qml quick network dbus
 QT += svg
 RESOURCES += resources.qrc

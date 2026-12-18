@@ -1,49 +1,46 @@
+#include "connectionmanager.h"
 #include <QFile>
 #include <QDir>
 #include <QStandardPaths>
 #include <QDateTime>
 #include <QTextStream>
-#include <QStandardPaths>
-#include <QDir>
 #include <QDebug>
 #include <QFileInfo>
-#include "connectionmanager.h"
 
 ConnectionManager::ConnectionManager(QObject *parent) : QObject(parent) {
-
-    connect(&m_socket, &QTcpSocket::connected, this, &ConnectionManager::onConnected);
-    connect(&m_socket, &QTcpSocket::disconnected, this, &ConnectionManager::onDisconnected);
-    connect(&m_socket, &QTcpSocket::readyRead, this, &ConnectionManager::onReadyRead);
-    connect(&m_socket, static_cast<void (QAbstractSocket::*)(QAbstractSocket::SocketError)>(&QAbstractSocket::error),
-            this, &ConnectionManager::onError);
-    connect(&m_socket, &QTcpSocket::bytesWritten, this, [this](qint64 bytes) {
-        if (m_totalBytesToSend > 0) {
-            m_bytesSent += bytes;
-            int percent = int((m_bytesSent * 100) / m_totalBytesToSend);
-            if (percent > 100) percent = 100;
-            emit progressChanged(percent);
-        }
-    });
-    connect(&m_socket, &QTcpSocket::bytesWritten, this, &ConnectionManager::onBytesWritten);
+    m_socket = new SppTransport(this);
+    connect(m_socket, &SppTransport::connected, this, &ConnectionManager::onConnected);
+    connect(m_socket, &SppTransport::disconnected, this, &ConnectionManager::onDisconnected);
+    connect(m_socket, &SppTransport::disconnectingChanged, this, &ConnectionManager::isDisconnectingChanged);
+    connect(m_socket, &SppTransport::readyRead, this, &ConnectionManager::onReadyRead);
+    connect(m_socket, &SppTransport::failed, this, &ConnectionManager::onError);
+    connect(m_socket, &SppTransport::bytesWritten, this, &ConnectionManager::onBytesWritten);
 }
 
 void ConnectionManager::toggleConnection() {
-    if (m_isConnected) {
-        m_socket.disconnectFromHost();
+    if (isDisconnecting()) return;
+    if (m_socket->isBusy()) {
+        m_socket->disconnectFromDevice();
     } else {
-        appendLog("Попытка подключения к эмулятору (10.0.2.2)...");
-        m_socket.connectToHost("10.0.2.2", 5555);
+        appendLog(QStringLiteral("Попытка подключения к ESP32-UART-Bridge..."));
+        m_socket->connectToDevice();
     }
 }
 
 void ConnectionManager::onConnected() {
     m_isConnected = true;
     emit isConnectedChanged();
-    appendLog("SUCCESS: Connected to device.");
+    appendLog("SUCCESS: Connected to ESP32-UART-Bridge.");
 }
 
 void ConnectionManager::onDisconnected() {
     m_isConnected = false;
+    m_totalBytesToSend = 0;
+    m_bytesSent = 0;
+    if (m_uploadProgress != 0 && m_uploadProgress != 100) {
+        m_uploadProgress = 0;
+        emit uploadProgressChanged();
+    }
     emit isConnectedChanged();
     appendLog("Connection closed.");
 
@@ -51,11 +48,10 @@ void ConnectionManager::onDisconnected() {
         m_targetConnected = false;
         emit targetConnectedChanged();
     }
-
 }
 
 void ConnectionManager::onReadyRead() {
-    QByteArray data = m_socket.readAll();
+    QByteArray data = m_socket->readAll();
     QString text = QString::fromUtf8(data);
 
     appendLog(text.trimmed());
@@ -77,10 +73,8 @@ void ConnectionManager::onReadyRead() {
     }
 }
 
-void ConnectionManager::onError(QAbstractSocket::SocketError) {
-    m_isConnected = false;
-    emit isConnectedChanged();
-    appendLog("ERROR: " + m_socket.errorString());
+void ConnectionManager::onError(const QString &message) {
+    appendLog("ERROR: " + message);
 }
 
 void ConnectionManager::appendLog(const QString &msg) {
@@ -100,8 +94,13 @@ void ConnectionManager::appendLog(const QString &msg) {
 }
 
 void ConnectionManager::uploadFirmware(const QString &filePath) {
-    if (!m_isConnected) {
-        appendLog("ERROR: Device not connected.");
+    if (!m_isConnected || isDisconnecting()) {
+        appendLog("ERROR: Device not connected or disconnecting.");
+        return;
+    }
+
+    if (m_totalBytesToSend > 0) {
+        appendLog("ERROR: An upload is already in progress.");
         return;
     }
 
@@ -109,7 +108,6 @@ void ConnectionManager::uploadFirmware(const QString &filePath) {
     if (localPath.startsWith("file://")) {
         localPath = localPath.remove("file://");
     }
-
 
     QFile file(localPath);
     if (!file.open(QIODevice::ReadOnly)) {
@@ -141,12 +139,16 @@ void ConnectionManager::uploadFirmware(const QString &filePath) {
     header[2] = char((size >> 16) & 0xFF);
     header[3] = char((size >> 24) & 0xFF);
 
-    m_socket.write(header);
-    m_socket.write(fileData);
+    const QByteArray payload = header + fileData;
+    if (m_socket->write(payload) != payload.size()) {
+        m_socket->disconnectFromDevice();
+        onError(QStringLiteral("Не удалось записать прошивку в Bluetooth-сокет."));
+        return;
+    }
 
     emit firmwareUploaded(QFileInfo(localPath).fileName(), localPath, fileData.size());
 
-    appendLog("Firmware data sent successfully.");
+    appendLog("Firmware data queued for sending.");
 }
 
 void ConnectionManager::onBytesWritten(qint64 bytes) {
@@ -159,6 +161,11 @@ void ConnectionManager::onBytesWritten(qint64 bytes) {
         if (percent != m_uploadProgress) {
             m_uploadProgress = percent;
             emit uploadProgressChanged();
+            emit progressChanged(percent);
+        }
+        if (m_bytesSent >= m_totalBytesToSend) {
+            m_totalBytesToSend = 0;
+            appendLog("Firmware bytes written to Bluetooth socket.");
         }
     }
 }

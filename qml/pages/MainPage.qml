@@ -211,7 +211,8 @@ Page {
                     Text {
                         id: pairLabel
                         anchors.centerIn: parent
-                        text: backend.isConnected ? "DISCONNECT" : "⬡  PAIR DEVICE"
+                        text: backend.isDisconnecting ? "DISCONNECTING…"
+                              : (backend.isConnected ? "DISCONNECT" : "⬡  PAIR DEVICE")
                         color: backend.isConnected ? page.colorRed : "#0c0d10"
                         font.pixelSize: 10 * page.uiScale
                         font.bold: true
@@ -220,6 +221,7 @@ Page {
 
                     MouseArea {
                         anchors.fill: parent
+                        enabled: !backend.isDisconnecting
                         onClicked: backend.toggleConnection()
                     }
                 }
